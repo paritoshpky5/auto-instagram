@@ -57,7 +57,7 @@ def login(account: AccountOpt = None) -> None:
     s, name = _settings(account)
     cfg = load_account_config(s.account_config_file(name))
     session_file = s.session_file(name)
-    console.print(f"[bold]Logging in as:[/bold] {cfg.handle}  (session → {session_file})")
+    console.print(f"[bold]Logging in as:[/bold] {cfg.handle}  (session file: {session_file})")
     try:
         asyncio.run(run_login(cfg, session_file))
     except (RuntimeError, TimeoutError) as error:
