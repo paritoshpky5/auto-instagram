@@ -1,27 +1,11 @@
-"""Helpers for verifying posts before and after publishing.
-
-The core idea: the user's own profile grid (`/<handle>/`) is the most
-stable IG surface we have. The first thumbnail is always the most recent
-post, and its href contains the shortcode. We use that for two things:
-
-1. Pre-publish dedup — fetch the latest post's caption and bail if it
-   matches the caption we're about to publish (the previous run
-   probably succeeded but its confirmation timed out).
-2. Post-publish verification — compare the latest shortcode before and
-   after clicking Share. A delta is the authoritative success signal,
-   regardless of whether IG's "your post has been shared" text appears.
-"""
+"""Read the signed-in account and public post details from Instagram's website."""
 from __future__ import annotations
 
 import re
 from typing import TYPE_CHECKING
 
-from ..utils.logging import get_logger
-
 if TYPE_CHECKING:
-    from patchright.async_api import Page
-
-log = get_logger(__name__)
+    from playwright.async_api import Page
 
 _SHORTCODE_RE = re.compile(r"/(?:p|reel)/([^/?]+)/")
 # Extracts the caption from IG's og:description:
@@ -63,26 +47,32 @@ def extract_caption_from_og(og: str | None) -> str | None:
 
 
 async def detect_own_handle(page: Page) -> str | None:
-    """From the authenticated home feed, extract the user's own handle
-    from the sidebar 'Profile' link (the only <a> whose inner text is
-    exactly 'Profile')."""
+    """Use the Profile navigation link in either the labeled or compact sidebar."""
     handle = await page.evaluate(
-        """
+        r"""
         () => {
-          const anchors = Array.from(document.querySelectorAll('a[role="link"]'));
-          for (const a of anchors) {
-            const text = (a.textContent || '').trim();
-            if (text === 'Profile') {
-              const href = a.getAttribute('href') || '';
-              const m = href.match(/^\\/([^/]+)\\/$/);
-              if (m) return m[1];
-            }
+          const visible = a => a.getClientRects().length > 0;
+          const username = a => new URL(a.href, location.href).pathname.match(/^\/([\w.]+)\/?$/)?.[1];
+          const anchors = Array.from(document.querySelectorAll('a[href]')).filter(visible);
+          const explicit = anchors.find(a => [a.textContent?.trim(), a.getAttribute('aria-label')]
+            .some(label => label?.toLowerCase() === 'profile') && username(a));
+          if (explicit) return username(explicit);
+          const direct = anchors.find(a => new URL(a.href, location.href).pathname === '/direct/inbox/');
+          for (let nav = direct?.parentElement; nav && nav !== document.body; nav = nav.parentElement) {
+            if (nav.querySelector('main, [role="main"]')) break;
+            const matches = new Set([...nav.querySelectorAll('a[href]')].filter(visible).flatMap(a => {
+              const user = username(a);
+              const name = (a.getAttribute('aria-label') || a.querySelector('img[alt]')?.alt || '').toLowerCase();
+              return user && name === user.toLowerCase() + "'s profile picture" ? [user] : [];
+            }));
+            if (matches.size === 1) return [...matches][0];
+            if (matches.size > 1) return null;
           }
           return null;
         }
         """
     )
-    return handle
+    return handle if isinstance(handle, str) else None
 
 
 async def first_post_href(page: Page, handle: str, *, timeout_ms: int = 15_000) -> str | None:

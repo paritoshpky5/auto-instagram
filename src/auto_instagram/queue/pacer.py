@@ -1,20 +1,9 @@
-"""Pacing: enforce per-day post caps and compute humanized delays."""
+"""Enforce the per-account daily posting cap."""
 from __future__ import annotations
 
-import random
 from datetime import UTC, datetime, timedelta
 
 from ..config import PacingSettings
-
-
-def humanized_step_delay(pacing: PacingSettings, *, rng: random.Random | None = None) -> float:
-    r = rng or random
-    return r.uniform(pacing.min_step_delay_seconds, pacing.max_step_delay_seconds)
-
-
-def pre_run_idle_seconds(pacing: PacingSettings, *, rng: random.Random | None = None) -> float:
-    r = rng or random
-    return r.uniform(pacing.pre_run_idle_seconds_min, pacing.pre_run_idle_seconds_max)
 
 
 def posts_in_last_24h(timestamps: list[datetime], *, now: datetime | None = None) -> int:

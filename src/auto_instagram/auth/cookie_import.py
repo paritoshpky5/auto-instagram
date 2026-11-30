@@ -36,13 +36,17 @@ def convert_cookies_to_storage_state(
     Returns a summary dict: {format, cookies_written, missing_required,
     missing_recommended}.
     """
-    text = source_path.read_text()
+    text = source_path.read_text(encoding="utf-8-sig")
     if _looks_like_json(text):
         cookies, fmt = _parse_cookie_editor_json(text, source_path), "cookie-editor-json"
     else:
         cookies, fmt = _parse_netscape(text), "netscape"
 
-    ig_cookies = [c for c in cookies if "instagram.com" in c["domain"]]
+    ig_cookies = [
+        cookie for cookie in cookies
+        if (domain := cookie["domain"].lstrip(".").lower()) == "instagram.com"
+        or domain.endswith(".instagram.com")
+    ]
 
     seen_names = {c["name"] for c in ig_cookies}
     missing_required = REQUIRED_COOKIES - seen_names

@@ -35,6 +35,7 @@ class JobStatus(StrEnum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     PAUSED = "paused"
+    UNCONFIRMED = "unconfirmed"
 
 
 class QueueStore:
@@ -63,29 +64,37 @@ class QueueStore:
     ) -> int:
         now = _utc_iso()
         with self._conn() as c:
-            cur = c.execute(
+            c.execute(
                 """
-                INSERT OR REPLACE INTO jobs
+                INSERT INTO jobs
                   (account, post_dir, status, scheduled_at, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(account, post_dir) DO NOTHING
                 """,
                 (
                     account,
-                    str(post_dir),
+                    str(post_dir.resolve()),
                     JobStatus.QUEUED.value,
                     scheduled_at.astimezone(UTC).isoformat() if scheduled_at else None,
                     now,
                     now,
                 ),
             )
-            return int(cur.lastrowid or 0)
+            row = c.execute(
+                "SELECT id FROM jobs WHERE account=? AND post_dir=?",
+                (account, str(post_dir.resolve())),
+            ).fetchone()
+            return int(row["id"])
 
-    def mark_running(self, job_id: int) -> None:
+    def mark_running(self, job_id: int, *, manual: bool = False) -> bool:
+        allowed = [JobStatus.QUEUED, JobStatus.PAUSED, JobStatus.FAILED] if manual else [JobStatus.QUEUED]
+        placeholders = ",".join("?" for _ in allowed)
         with self._conn() as c:
-            c.execute(
-                "UPDATE jobs SET status=?, updated_at=?, attempt_count=attempt_count+1 WHERE id=?",
-                (JobStatus.RUNNING.value, _utc_iso(), job_id),
-            )
+            return c.execute(
+                f"UPDATE jobs SET status=?, updated_at=?, attempt_count=attempt_count+1 "
+                f"WHERE id=? AND status IN ({placeholders})",
+                (JobStatus.RUNNING.value, _utc_iso(), job_id, *allowed),
+            ).rowcount == 1
 
     def mark_succeeded(self, job_id: int, *, shortcode: str | None, url: str | None) -> None:
         with self._conn() as c:
@@ -111,6 +120,24 @@ class QueueStore:
                 "UPDATE jobs SET status=?, updated_at=?, last_error=? WHERE id=?",
                 (JobStatus.PAUSED.value, _utc_iso(), reason, job_id),
             )
+
+    def mark_unconfirmed(self, job_id: int, reason: str) -> None:
+        with self._conn() as c:
+            c.execute(
+                "UPDATE jobs SET status=?, updated_at=?, last_error=? WHERE id=?",
+                (JobStatus.UNCONFIRMED.value, _utc_iso(), reason, job_id),
+            )
+
+    def resolve_share(self, account: str, job_id: int, *, posted: bool) -> bool:
+        with self._conn() as c:
+            return c.execute(
+                "UPDATE jobs SET status=?, updated_at=?, last_error=NULL "
+                "WHERE account=? AND id=? AND status IN (?,?)",
+                (
+                    JobStatus.SUCCEEDED if posted else JobStatus.FAILED,
+                    _utc_iso(), account, job_id, JobStatus.UNCONFIRMED, JobStatus.RUNNING,
+                ),
+            ).rowcount == 1
 
     def due_jobs(self, account: str | None = None, *, now: datetime | None = None) -> list[sqlite3.Row]:
         now = now or datetime.now(UTC)

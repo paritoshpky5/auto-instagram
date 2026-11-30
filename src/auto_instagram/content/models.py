@@ -16,12 +16,11 @@ class PostType(StrEnum):
     REEL = "reel"
 
 
-# Instagram hard limits (current as of April 2026)
+# Input validation. Instagram checks the media and caption again in its composer.
 CAPTION_MAX_CHARS = 2200
 HASHTAG_MAX_COUNT = 30
 CAROUSEL_MAX_ITEMS = 20
 CAROUSEL_MIN_ITEMS = 2
-REEL_MAX_SECONDS = 90
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".heic"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v"}
@@ -57,6 +56,13 @@ class Post(BaseModel):
                 f"Caption has {len(hashtags)} hashtags; Instagram caps at {HASHTAG_MAX_COUNT}."
             )
         return v
+
+    @field_validator("schedule")
+    @classmethod
+    def _schedule_requires_timezone(cls, value: datetime | None) -> datetime | None:
+        if value is not None and value.utcoffset() is None:
+            raise ValueError("Schedule needs a timezone offset, such as +05:30 or Z.")
+        return value
 
     @model_validator(mode="after")
     def _validate_media_for_type(self) -> Self:

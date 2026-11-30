@@ -20,6 +20,8 @@ uv.lock.local
 
 # auto-instagram runtime state
 sessions/
+config/*.yaml
+!config/account.example.yaml
 !sessions/.gitkeep
 *.db
 *.db-journal

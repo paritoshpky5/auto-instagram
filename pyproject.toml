@@ -1,7 +1,7 @@
 [project]
 name = "auto-instagram"
 version = "0.1.2"
-description = "Open-source Instagram publisher that drives instagram.com with Playwright and imported cookies."
+description = "Local Instagram publisher that opens instagram.com in Chrome."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -17,7 +17,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "patchright>=1.55.0",
+    "playwright>=1.57.0",
     "typer>=0.15.0",
     "pydantic>=2.9.0",
     "pydantic-settings>=2.6.0",
@@ -28,7 +28,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-camoufox = ["camoufox>=0.4.0"]
 dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",

@@ -12,16 +12,16 @@ from rich.table import Table
 from .auth.cookie_import import convert_cookies_to_storage_state
 from .auth.login import run_login
 from .auth.session import ChallengeRequiredError, NotAuthenticatedError
-from .config import Settings, load_account_config
+from .config import Settings, load_account_config, validate_account_name
 from .content.loader import discover_posts, load_post
 from .init_cmd import run_init
 from .publisher.base import PublishResult
-from .publisher.playwright_web import PlaywrightWebPublisher
+from .publisher.playwright_web import PlaywrightWebPublisher, ShareUnconfirmedError
 from .queue.pacer import can_publish_now
 from .queue.store import JobStatus, QueueStore
 from .utils.logging import get_logger, setup_logging
 
-app = typer.Typer(help="Open-source Instagram publisher (Playwright + imported cookies).")
+app = typer.Typer(help="Instagram publishing through a manually signed-in Chrome session.")
 console = Console()
 log = get_logger("auto_instagram")
 
@@ -35,6 +35,7 @@ AccountOpt = Annotated[
 def _settings(account: str | None) -> tuple[Settings, str]:
     s = Settings()
     name = account or s.account
+    validate_account_name(name)
     setup_logging(s.log_level)
     return s, name
 
@@ -43,15 +44,11 @@ def _settings(account: str | None) -> tuple[Settings, str]:
 def init(
     account: Annotated[str, typer.Option("--account", "-a", help="Account name to scaffold a config for")] = "demo",
     directory: Annotated[Path, typer.Option("--dir", "-d", help="Working directory to scaffold into")] = Path("."),
-    skip_chrome: Annotated[bool, typer.Option("--skip-chrome", help="Skip Patchright Chrome install")] = False,
+    skip_chrome: Annotated[bool, typer.Option("--skip-chrome", hidden=True)] = False,
 ) -> None:
-    """Scaffold a working directory and install Patchright Chrome.
-
-    Creates ./config/<account>.yaml, ./content/example-post/, and ./sessions/
-    from packaged templates, then installs the Chrome channel Patchright
-    needs. Safe to re-run — existing files are preserved.
-    """
-    run_init(account=account, skip_chrome=skip_chrome, target_dir=directory)
+    """Scaffold account settings and examples for your installed Chrome."""
+    validate_account_name(account)
+    run_init(account=account, target_dir=directory)
 
 
 @app.command()
@@ -61,7 +58,11 @@ def login(account: AccountOpt = None) -> None:
     cfg = load_account_config(s.account_config_file(name))
     session_file = s.session_file(name)
     console.print(f"[bold]Logging in as:[/bold] {cfg.handle}  (session → {session_file})")
-    asyncio.run(run_login(cfg, session_file))
+    try:
+        asyncio.run(run_login(cfg, session_file))
+    except (RuntimeError, TimeoutError) as error:
+        console.print(f"[red]{error}[/red]")
+        raise typer.Exit(code=4) from None
 
 
 @app.command("import-cookies")
@@ -118,33 +119,37 @@ def publish(
     cfg = load_account_config(s.account_config_file(name))
     post = load_post(post_dir)
 
-    store = QueueStore(s.queue_db)
-    can, reason = can_publish_now(cfg.pacing, store.recent_success_timestamps(name))
-    if not can and not dry_run:
-        console.print(f"[red]Rate cap hit:[/red] {reason}")
-        raise typer.Exit(code=3)
-
-    job_id = store.enqueue(name, post.source_dir)
-    store.mark_running(job_id)
-
     pub = PlaywrightWebPublisher(cfg, s.session_file(name))
+    store = None if dry_run else QueueStore(s.queue_db)
+    job_id = 0
+    if store:
+        can, reason = can_publish_now(cfg.pacing, store.recent_success_timestamps(name))
+        if not can:
+            console.print(f"[red]Rate cap hit:[/red] {reason}")
+            raise typer.Exit(code=3)
+        job_id = store.enqueue(name, post.source_dir)
+        if not store.mark_running(job_id, manual=True):
+            console.print(f"[red]Post already handled or awaiting verification (job {job_id}). See `auto-ig list`.[/red]")
+            raise typer.Exit(code=4)
     try:
         result: PublishResult = asyncio.run(pub.publish(post, dry_run=dry_run, force=force))
-    except ChallengeRequiredError as e:
-        store.mark_paused(job_id, str(e))
+    except ShareUnconfirmedError as e:
+        if store:
+            store.mark_unconfirmed(job_id, str(e))
+        console.print(f"[yellow]{e}[/yellow]")
+        raise typer.Exit(code=4) from None
+    except (ChallengeRequiredError, NotAuthenticatedError) as e:
+        if store:
+            store.mark_paused(job_id, str(e))
         console.print(f"[yellow]Paused:[/yellow] {e}")
         raise typer.Exit(code=4) from None
-    except NotAuthenticatedError as e:
-        store.mark_paused(job_id, str(e))
-        console.print(f"[red]Not authenticated:[/red] {e}")
-        raise typer.Exit(code=4) from None
     except Exception as e:
-        store.mark_failed(job_id, repr(e))
+        if store:
+            store.mark_failed(job_id, str(e))
         console.print(f"[red]Publish failed:[/red] {e}")
         raise typer.Exit(code=1) from None
 
-    if result.dry_run:
-        store.mark_failed(job_id, "dry-run")  # not a real success
+    if store is None:
         console.print(f"[blue]Dry-run complete[/blue] for {post.source_dir.name}")
         return
 
@@ -179,7 +184,8 @@ def queue(
             except Exception as e:
                 log.warning("Skipping %s: %s", d, e)
                 continue
-            store.enqueue(name, p.source_dir, scheduled_at=p.schedule)
+            if p.schedule is not None:
+                store.enqueue(name, p.source_dir, scheduled_at=p.schedule)
 
     due = store.due_jobs(account=name)
     if not due:
@@ -194,15 +200,20 @@ def queue(
             break
         job_id = int(row["id"])
         post_dir = Path(row["post_dir"])
+        if not store.mark_running(job_id):
+            continue
         try:
             post = load_post(post_dir)
         except Exception as e:
             store.mark_failed(job_id, f"load_post: {e}")
             continue
-        store.mark_running(job_id)
         try:
             result = asyncio.run(pub.publish(post))
-        except ChallengeRequiredError as e:
+        except ShareUnconfirmedError as e:
+            store.mark_unconfirmed(job_id, str(e))
+            console.print(f"[yellow]Job {job_id} needs verification:[/yellow] {e}")
+            break
+        except (ChallengeRequiredError, NotAuthenticatedError) as e:
             store.mark_paused(job_id, str(e))
             console.print(f"[yellow]Paused on job {job_id}:[/yellow] {e}")
             break
@@ -212,6 +223,20 @@ def queue(
             continue
         store.mark_succeeded(job_id, shortcode=result.shortcode, url=result.url)
         console.print(f"[green]Published job {job_id}[/green]: {result.url or '(no shortcode)'}")
+
+
+@app.command()
+def resolve(
+    job_id: int,
+    posted: Annotated[bool, typer.Option("--posted/--not-posted", prompt="Does the post appear on Instagram?")],
+    account: AccountOpt = None,
+) -> None:
+    """Record what you verified on Instagram after an interrupted Share."""
+    s, name = _settings(account)
+    if not QueueStore(s.queue_db).resolve_share(name, job_id, posted=posted):
+        console.print("[red]That job does not need verification for this account.[/red]")
+        raise typer.Exit(4)
+    console.print("Marked as published." if posted else "Marked as failed. You can retry it explicitly.")
 
 
 @app.command("list")
@@ -245,6 +270,7 @@ def _colorize_status(s: str) -> str:
         JobStatus.SUCCEEDED.value: "green",
         JobStatus.FAILED.value: "red",
         JobStatus.PAUSED.value: "magenta",
+        JobStatus.UNCONFIRMED.value: "magenta",
     }.get(s, "white")
     return f"[{color}]{s}[/{color}]"
 

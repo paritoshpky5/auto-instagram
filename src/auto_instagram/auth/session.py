@@ -1,110 +1,54 @@
-"""Session state checks: logged-in detection, challenge detection."""
+"""Read the current page without navigating away from sign-in."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import re
+from urllib.parse import urlsplit
 
-from ..utils.logging import get_logger
-
-if TYPE_CHECKING:
-    from patchright.async_api import Page
-
-log = get_logger(__name__)
+from playwright.async_api import Error, Page
 
 INSTAGRAM_URL = "https://www.instagram.com/"
-
-# URL substrings that indicate IG is blocking us from posting
-CHALLENGE_URL_MARKERS = (
-    "/challenge/",
-    "/accounts/login/",
-    "/accounts/suspended/",
-    "/accounts/onetap/",
+INSTAGRAM_HOSTS = {"instagram.com", "www.instagram.com"}
+AUTH_PATHS = (
+    "/challenge", "/checkpoint", "/accounts/login", "/accounts/suspended",
+    "/accounts/onetap", "/accounts/two_factor", "/accounts/confirm",
 )
-
-# sessionid cookie is only set when authenticated
-SESSION_COOKIE_NAMES = {"sessionid", "ds_user_id"}
+AUTH_CHALLENGE = re.compile(
+    r"confirm it.s you|verify (your identity|it.s you)|security code|two.factor authentication|"
+    r"help us confirm|please wait a few minutes|you.re temporarily blocked",
+    re.IGNORECASE,
+)
 
 
 class ChallengeRequiredError(RuntimeError):
-    """Instagram issued a checkpoint / challenge / login redirect. Manual action needed."""
+    """Instagram requires login, verification, or a wait before proceeding."""
 
 
 class NotAuthenticatedError(RuntimeError):
-    """No valid session; user must run `auto-ig login` or `import-cookies`."""
-
-
-async def is_logged_in(page: Page) -> bool:
-    """Navigate to instagram.com and confirm we landed on the authenticated feed.
-
-    Avoids wait_for_load_state('networkidle') — instagram.com holds long-polling
-    connections open indefinitely. After the DOM is ready we dismiss IG's
-    recurring popups ("Save your login info?", "Turn on notifications", app
-    install prompt), then confirm the Home nav link is visible.
-    """
-    await page.goto(INSTAGRAM_URL, wait_until="domcontentloaded")
-
-    current = page.url
-    log.debug("current URL after navigation: %s", current)
-    for marker in CHALLENGE_URL_MARKERS:
-        if marker in current:
-            return False
-
-    # Give IG a moment to render the "Save login info" popup before dismissing it.
-    import asyncio as _asyncio
-    await _asyncio.sleep(2.0)
-    await dismiss_popups(page)
-
-    try:
-        # Any of these aria-labels only exist on the authenticated feed chrome.
-        await page.locator(
-            '[aria-label="Home"], [aria-label="New post"], a[href="/direct/inbox/"]'
-        ).first.wait_for(state="visible", timeout=15_000)
-        return True
-    except Exception:
-        for marker in CHALLENGE_URL_MARKERS:
-            if marker in page.url:
-                return False
-        return False
-
-
-# Texts of the dismiss buttons IG shows on first visit / post-login.
-_POPUP_DISMISS_TEXTS = (
-    "Not Now",
-    "Not now",
-    "Dismiss",
-    "Close",
-    "Cancel",
-)
-
-
-async def dismiss_popups(page: Page, *, rounds: int = 3) -> int:
-    """Click through any 'Not Now' / 'Dismiss' popups IG stacks on the feed.
-    Returns the number of popups dismissed. Safe to call when none are present.
-    """
-    dismissed = 0
-    for _ in range(rounds):
-        clicked_this_round = False
-        for text in _POPUP_DISMISS_TEXTS:
-            loc = page.get_by_role("button", name=text).first
-            try:
-                if await loc.is_visible(timeout=1_500):
-                    await loc.click()
-                    dismissed += 1
-                    clicked_this_round = True
-                    log.debug("dismissed popup via '%s'", text)
-                    break
-            except Exception:
-                continue
-        if not clicked_this_round:
-            break
-    return dismissed
+    """There is no usable session for this account."""
 
 
 async def detect_challenge(page: Page) -> None:
-    """Raise ChallengeRequiredError if the current page is a challenge/login redirect."""
-    current = page.url
-    for marker in CHALLENGE_URL_MARKERS:
-        if marker in current:
-            raise ChallengeRequiredError(
-                f"Instagram redirected to {current}. "
-                "Re-authenticate with `auto-ig login` and retry."
-            )
+    url = urlsplit(page.url)
+    if url.hostname not in INSTAGRAM_HOSTS or url.path.startswith(AUTH_PATHS):
+        raise ChallengeRequiredError(
+            "Instagram is on a sign-in or verification page. Run `auto-ig login` and complete it in Chrome."
+        )
+    if await page.get_by_text(AUTH_CHALLENGE).first.is_visible():
+        raise ChallengeRequiredError(
+            "Instagram requested verification or temporarily limited this action. Check the account in Chrome."
+        )
+
+
+async def is_logged_in(page: Page) -> bool:
+    """Require authenticated page navigation and this context's Instagram session."""
+    if page.is_closed():
+        return False
+    try:
+        await detect_challenge(page)
+        links = page.locator('a[href="/direct/inbox/"]:visible, a[href="/reels/"]:visible')
+        if not await links.count():
+            return False
+        cookies = await page.context.cookies(INSTAGRAM_URL)
+        return any(cookie["name"] == "sessionid" and cookie["value"] for cookie in cookies)
+    except (ChallengeRequiredError, Error):
+        return False

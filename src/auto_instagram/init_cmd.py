@@ -1,9 +1,6 @@
-"""Implementation of `auto-ig init`: scaffold a working directory from
-the packaged templates and install Patchright Chrome."""
+"""Scaffold a working directory for the installed Chrome browser."""
 from __future__ import annotations
 
-import subprocess
-import sys
 from importlib import resources
 from pathlib import Path
 
@@ -14,35 +11,16 @@ console = Console()
 TEMPLATES_PKG = "auto_instagram.templates"
 
 
-def run_init(account: str, *, skip_chrome: bool, target_dir: Path) -> None:
+def run_init(account: str, *, target_dir: Path) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
     (target_dir / "config").mkdir(exist_ok=True)
     (target_dir / "content").mkdir(exist_ok=True)
     (target_dir / "sessions").mkdir(exist_ok=True)
 
-    _maybe_install_chrome(skip=skip_chrome)
     _scaffold_account_config(target_dir, account)
     _scaffold_example_post(target_dir)
     _scaffold_gitignore(target_dir)
     _print_next_steps(target_dir, account)
-
-
-def _maybe_install_chrome(*, skip: bool) -> None:
-    if skip:
-        console.print("[dim]- Skipped Patchright Chrome install (--skip-chrome)[/dim]")
-        return
-    console.print("[bold]- Installing Patchright Chrome...[/bold]")
-    try:
-        subprocess.run(
-            [sys.executable, "-m", "patchright", "install", "chrome"],
-            check=True,
-        )
-        console.print("  [green]done[/green]")
-    except subprocess.CalledProcessError as e:
-        console.print(
-            f"  [red]Chrome install failed (exit {e.returncode}).[/red] "
-            "Run `patchright install chrome` manually to finish setup."
-        )
 
 
 def _scaffold_account_config(target_dir: Path, account: str) -> None:
@@ -53,7 +31,7 @@ def _scaffold_account_config(target_dir: Path, account: str) -> None:
     src_text = resources.files(TEMPLATES_PKG).joinpath("account.example.yaml").read_text()
     # Replace the placeholder handle with the account name for a sensible default
     src_text = src_text.replace("handle: your_instagram_handle", f"handle: {account}")
-    dst.write_text(src_text)
+    dst.write_text(src_text, encoding="utf-8")
     console.print(f"[green]- wrote config/{account}.yaml[/green]")
 
 
@@ -82,6 +60,8 @@ def _scaffold_gitignore(target_dir: Path) -> None:
         "*.db",
         "*.db-journal",
         "content/*/media/",
+        "config/*.yaml",
+        "!config/account.example.yaml",
         ".env",
     ]
     existing = gi.read_text().splitlines() if gi.exists() else []
@@ -106,9 +86,7 @@ def _print_next_steps(target_dir: Path, account: str) -> None:
         "set handle, timezone, pacing caps."
     )
     console.print(
-        f"  2. Authenticate: [cyan]auto-ig login --account {account}[/cyan]\n"
-        "     or import cookies: "
-        f"[cyan]auto-ig import-cookies ./cookies.txt --account {account}[/cyan]"
+        f"  2. Authenticate in Chrome: [cyan]auto-ig login --account {account}[/cyan]"
     )
     console.print(
         f"  3. Verify:  [cyan]auto-ig doctor --account {account}[/cyan]"

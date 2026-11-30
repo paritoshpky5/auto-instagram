@@ -64,3 +64,21 @@ def test_paused_state(tmp_path: Path) -> None:
     rows = store.list_all(account="demo")
     assert rows[0]["status"] == JobStatus.PAUSED.value
     assert rows[0]["last_error"] == "challenge_required"
+
+
+def test_scan_and_manual_retry_preserve_unconfirmed_share(tmp_path: Path) -> None:
+    store = QueueStore(tmp_path / "q.db")
+    post_dir = tmp_path / "p"
+    job = store.enqueue("demo", post_dir)
+    assert store.mark_running(job)
+    assert not store.mark_running(job, manual=True)
+    store.mark_unconfirmed(job, "Look at Instagram first")
+    assert store.enqueue("demo", post_dir) == job
+    assert not store.due_jobs()
+    assert not store.mark_running(job, manual=True)
+    assert not store.resolve_share("other-account", job, posted=False)
+    assert store.resolve_share("demo", job, posted=False)
+    assert store.mark_running(job, manual=True)
+    store.mark_succeeded(job, shortcode=None, url=None)
+    assert store.enqueue("demo", post_dir) == job
+    assert not store.mark_running(job, manual=True)

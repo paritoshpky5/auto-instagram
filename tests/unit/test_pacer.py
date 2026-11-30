@@ -1,31 +1,12 @@
 from __future__ import annotations
 
-import random
 from datetime import UTC, datetime, timedelta
 
 from auto_instagram.config import PacingSettings
 from auto_instagram.queue.pacer import (
     can_publish_now,
-    humanized_step_delay,
     posts_in_last_24h,
-    pre_run_idle_seconds,
 )
-
-
-def test_step_delay_within_bounds() -> None:
-    p = PacingSettings(min_step_delay_seconds=5, max_step_delay_seconds=15)
-    rng = random.Random(42)
-    for _ in range(100):
-        d = humanized_step_delay(p, rng=rng)
-        assert 5 <= d <= 15
-
-
-def test_pre_run_idle_within_bounds() -> None:
-    p = PacingSettings(pre_run_idle_seconds_min=10, pre_run_idle_seconds_max=20)
-    rng = random.Random(42)
-    for _ in range(100):
-        d = pre_run_idle_seconds(p, rng=rng)
-        assert 10 <= d <= 20
 
 
 def test_posts_in_last_24h() -> None:

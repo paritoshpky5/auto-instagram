@@ -21,7 +21,7 @@ def load_post(post_dir: Path) -> Post:
     if not descriptor.exists():
         raise FileNotFoundError(f"No {POST_FILENAME} found in {post_dir}")
 
-    raw: dict[str, Any] = yaml.safe_load(descriptor.read_text()) or {}
+    raw: dict[str, Any] = yaml.safe_load(descriptor.read_text(encoding="utf-8-sig")) or {}
 
     media_raw = raw.get("media", [])
     if not isinstance(media_raw, list):
