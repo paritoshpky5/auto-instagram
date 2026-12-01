@@ -20,6 +20,7 @@ from ..auth.session import (
 from ..browser.factory import launch_context
 from ..config import AccountConfig
 from ..content.models import Post, PostType
+from ..utils.logging import get_logger
 from .base import PublishResult
 from .profile import (
     captions_match,
@@ -37,10 +38,15 @@ from .selectors import (
 
 UPLOAD_ERROR = re.compile(r"couldn.t (upload|share)|upload failed|file (isn.t|not) supported", re.I)
 REEL_NOTICE = re.compile(r"(videos?|posts?).{0,80}(shared|posted).{0,24}(as (a )?reels?)", re.I)
+log = get_logger(__name__)
 
 
 class ShareUnconfirmedError(RuntimeError):
     """Share may have reached Instagram and needs manual verification before a retry."""
+
+
+class ComposerError(RuntimeError):
+    """The upload or caption step failed before Share was attempted."""
 
 
 class PlaywrightWebPublisher:
@@ -86,6 +92,7 @@ class PlaywrightWebPublisher:
         async with launch_context(self.account, self.session_file) as context:
             page = await context.new_page()
             handle = await self._open_account(page)
+            log.debug("Verified the Chrome account.")
             if not dry_run and not force and post.caption:
                 existing = await _duplicate_caption(context, handle, post.caption)
                 if existing:
@@ -95,10 +102,12 @@ class PlaywrightWebPublisher:
             try:
                 upload = await _open_composer(page, post.type)
                 await upload.set_input_files([str(media) for media in post.media])
+                log.debug("Selected the file in the Instagram composer.")
                 share = await _prepare_share(page, post)
-            except Error:
+            except Error as error:
+                log.debug("Instagram browser step failed: %s", error.message.split("\n", 1)[0])
                 await detect_challenge(page)
-                raise
+                raise ComposerError("Chrome didn't reach the caption and Share screen. Check the MP4 in Instagram's composer.") from error
             if dry_run:
                 return PublishResult(ok=True, dry_run=True)
 
@@ -130,7 +139,7 @@ async def _duplicate_caption(context: BrowserContext, handle: str, caption: str)
         await page.close()
 
 
-def _control(page: Page, name: str) -> Locator:
+def _control(page: Page | Locator, name: str) -> Locator:
     return page.get_by_role("button", name=name, exact=True).or_(page.get_by_text(name, exact=True))
 
 
@@ -142,52 +151,87 @@ async def _visible(locators: Locator) -> Locator | None:
 
 
 async def _open_composer(page: Page, post_type: PostType) -> Locator:
-    create = page.get_by_role("link", name=re.compile(r"^(Create|New post)$", re.I)).or_(
-        page.get_by_role("button", name=re.compile(r"^(Create|New post)$", re.I))
+    create_name = re.compile(r"^(?:Create|New post)(?:\s+(?:Create|New post))*$", re.I)
+    sidebar_create = page.locator(
+        'a[href="#"]:has([aria-label="New post" i]), '
+        'a[href="#"]:has(svg title:text-is("New post")), '
+        'a[href="#"]:has([aria-label="Create" i])'
     )
+    create = page.get_by_role("link", name=create_name).or_(
+        page.get_by_role("button", name=create_name)
+    ).or_(sidebar_create)
+    try:
+        await create.first.wait_for(state="visible", timeout=8_000)
+    except TimeoutError:
+        await detect_challenge(page)
     create_button = await _visible(create)
-    upload = page.locator(CREATE_FILE_INPUT).first
+    upload = page.get_by_role("dialog").locator(CREATE_FILE_INPUT).first
     if create_button is not None:
-        await create_button.click()
-        kind = "Reel" if post_type == PostType.REEL else "Post"
+        log.debug("Found Instagram's Create control.")
+        await _dismiss_notification_prompt(page)
         try:
-            await upload.or_(_control(page, kind)).first.wait_for(state="attached", timeout=4_000)
-            choice = await _visible(_control(page, kind))
-            if not await upload.count() and choice is not None:
-                await choice.click()
+            await create_button.click(timeout=7_000)
+        except TimeoutError:
+            if not await _dismiss_notification_prompt(page):
+                raise
+            await create_button.click(timeout=7_000)
+        post_choice = _control(page, "Post")
+        reel_choice = _control(page, "Reel")
+        try:
+            await upload.or_(reel_choice).or_(post_choice).first.wait_for(state="attached", timeout=4_000)
+            if not await upload.count():
+                choice = await _visible(reel_choice) if post_type == PostType.REEL else None
+                choice = choice or await _visible(post_choice)
+                if choice is not None:
+                    log.debug("Found a post type in Instagram's Create menu.")
+                    await choice.click()
             await upload.wait_for(state="attached", timeout=5_000)
             return upload
         except TimeoutError:
+            log.debug("No composer file input appeared from Create.")
             await detect_challenge(page)
 
+    log.debug("Trying Instagram's direct composer entry point.")
     await page.goto(CREATE_DIRECT_URL, wait_until="domcontentloaded")
     await detect_challenge(page)
     await upload.wait_for(state="attached", timeout=15_000)
     return upload
 
 
+async def _dismiss_notification_prompt(page: Page) -> bool:
+    prompt = page.get_by_role("dialog").filter(has=page.get_by_role("heading", name="Turn on Notifications", exact=True))
+    dismiss = await _visible(prompt.get_by_role("button", name="Not Now", exact=True))
+    if dismiss is None:
+        return False
+    await dismiss.click(timeout=5_000)
+    return True
+
+
 async def _prepare_share(page: Page, post: Post, *, timeout_ms: int = 120_000) -> Locator:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_ms / 1_000
-    caption = page.locator(", ".join(CAPTION_TEXTAREA_ALTERNATIVES))
+    dialogs = page.get_by_role("dialog")
+    caption_selector = ", ".join(CAPTION_TEXTAREA_ALTERNATIVES)
     advanced = 0
     while loop.time() < deadline:
         await detect_challenge(page)
-        if await page.get_by_text(UPLOAD_ERROR).first.is_visible():
-            raise RuntimeError("Instagram rejected the upload. Check the media format in Chrome.")
-        share = await _visible(_control(page, "Share"))
-        caption_field = await _visible(caption)
+        if await dialogs.get_by_text(UPLOAD_ERROR).first.is_visible():
+            raise ComposerError("Instagram rejected the upload. Check the MP4 in Chrome.")
+        share_control = _control(page, "Share")
+        composer = dialogs.filter(has=share_control)
+        share = await _visible(_control(composer, "Share"))
+        caption_field = await _visible(composer.get_by_role("textbox", name=re.compile(r"^(Add|Write) a caption", re.I)).or_(composer.locator(caption_selector)))
         if share is not None and caption_field is not None:
             await caption_field.fill(post.caption)
             return share
-        if post.type == PostType.REEL and await page.get_by_text(REEL_NOTICE).first.is_visible():
-            ok = await _visible(_control(page, "OK"))
+        if post.type == PostType.REEL and await dialogs.get_by_text(REEL_NOTICE).first.is_visible():
+            ok = await _visible(_control(dialogs, "OK"))
             if ok is not None:
                 await ok.click()
                 await asyncio.sleep(0.3)
                 continue
         if advanced < 3:
-            next_button = await _visible(_control(page, "Next"))
+            next_button = await _visible(_control(dialogs, "Next"))
             if next_button is not None:
                 previous = await next_button.element_handle()
                 await next_button.click()
@@ -198,7 +242,7 @@ async def _prepare_share(page: Page, post: Post, *, timeout_ms: int = 120_000) -
                         await previous.wait_for_element_state("hidden", timeout=3_000)
                 continue
         await asyncio.sleep(0.4)
-    raise TimeoutError("Instagram didn't reach the caption and Share screen. Check that the media opens in the web composer.")
+    raise ComposerError("Instagram didn't reach the caption and Share screen. Check the MP4 in Chrome.")
 
 
 async def _confirm_share(page: Page, *, timeout_ms: int = 180_000) -> str | None:

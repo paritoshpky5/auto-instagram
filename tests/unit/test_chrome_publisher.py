@@ -24,6 +24,8 @@ FEED = """
 LOGIN = """<button onclick="location.href='/accounts/two_factor/'">Sign in</button>"""
 TWO_FACTOR = """<button onclick="document.cookie='sessionid=local-test-only; Path=/'; location.href='/'">Verify</button>"""
 COMPOSER = """
+<button onclick="fetch('/test-share', {method:'POST', body:'unrelated'})">Share</button>
+<button onclick="fetch('/test-share', {method:'POST', body:'unrelated'})">Next</button>
 <div role="dialog" id="create">
   <input type="file" accept="video/mp4" onchange="setup()">
 </div>
@@ -36,7 +38,7 @@ function setup() {
 function crop() { dialog.innerHTML = '<button onclick="edit()">Next</button>'; }
 function edit() { dialog.innerHTML = '<button onclick="caption()">Next</button>'; }
 function caption() {
-  dialog.innerHTML = '<div contenteditable="true" aria-label="Write a caption…"></div>'
+  dialog.innerHTML = '<div contenteditable="true" aria-label="Add a caption..."></div>'
     + '<button onclick="share()">Share</button>';
 }
 function share() {
@@ -50,8 +52,15 @@ function share() {
 </script>
 """
 CREATE_MENU = """
-<button onclick="document.querySelector('#menu').hidden = false">Create</button>
-<div id="menu" hidden><button onclick="location.href='/create/select/'">Reel</button></div>
+<a href="#" onclick="document.querySelector('#menu').hidden = false">
+  <svg width="24" height="24" role="img" aria-label="New post"><title>New post</title></svg>
+</a>
+<div id="menu" hidden><button onclick="location.href='/create/select/'">Post</button></div>
+<div role="dialog" style="position:fixed;inset:0;background:white">
+  <h2>Turn on Notifications</h2>
+  <button onclick="fetch('/test-share', {method:'POST', body:'unrelated'})">Turn On</button>
+  <button onclick="this.closest('[role=dialog]').remove()">Not Now</button>
+</div>
 """
 
 

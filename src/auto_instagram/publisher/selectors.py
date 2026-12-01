@@ -6,6 +6,12 @@ CREATE_FILE_INPUT = (
     'form[role="presentation"] input[type="file"]'
 )
 CAPTION_TEXTAREA_ALTERNATIVES = [
+    'textarea[aria-label^="Add a caption" i]',
+    'textarea[placeholder^="Add a caption" i]',
+    '[contenteditable="true"][aria-label^="Add a caption" i]',
+    '[contenteditable="true"][aria-placeholder^="Add a caption" i]',
+    '[contenteditable="true"][data-placeholder^="Add a caption" i]',
+    '[contenteditable="true"][aria-describedby]',
     'textarea[aria-label^="Write a caption" i]',
     'textarea[placeholder^="Write a caption" i]',
     '[contenteditable="true"][aria-label^="Write a caption" i]',
